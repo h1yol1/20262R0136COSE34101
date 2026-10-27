@@ -10,6 +10,8 @@
 struct {
   struct spinlock lock;
   struct proc proc[NPROC];
+  struct proc *ready[NPROC];
+  int nready;
 } ptable;
 
 static struct proc *initproc;
@@ -19,6 +21,45 @@ extern void forkret(void);
 extern void trapret(void);
 
 static void wakeup1(void *chan);
+
+static int
+higher_priority(struct proc *a, struct proc *b)
+{
+  return a->priority < b->priority ||
+    (a->priority == b->priority && a->pid > b->pid);
+}
+
+static void
+enqueue(struct proc *p)
+{
+  int i;
+
+  if(!holding(&ptable.lock) || p->state != RUNNABLE || ptable.nready >= NPROC)
+    panic("enqueue");
+  for(i = 0; i < ptable.nready; i++)
+    if(ptable.ready[i] == p)
+      panic("duplicate ready process");
+  for(i = ptable.nready; i > 0 && higher_priority(p, ptable.ready[i-1]); i--)
+    ptable.ready[i] = ptable.ready[i-1];
+  ptable.ready[i] = p;
+  ptable.nready++;
+}
+
+static void
+remove_ready(struct proc *p)
+{
+  int i;
+
+  if(!holding(&ptable.lock))
+    panic("remove_ready lock");
+  for(i = 0; i < ptable.nready && ptable.ready[i] != p; i++)
+    ;
+  if(i == ptable.nready)
+    panic("process not ready");
+  for(; i + 1 < ptable.nready; i++)
+    ptable.ready[i] = ptable.ready[i+1];
+  ptable.ready[--ptable.nready] = 0;
+}
 
 void
 pinit(void)
@@ -151,6 +192,7 @@ userinit(void)
   acquire(&ptable.lock);
 
   p->state = RUNNABLE;
+  enqueue(p);
 
   release(&ptable.lock);
 }
@@ -216,13 +258,13 @@ fork(void)
 
   acquire(&ptable.lock);
 
-  // Derive the child's priority before making it runnable.
   if(curproc->priority >= 15)
     np->priority = curproc->priority / 2;
   else
     np->priority = curproc->priority + 1;
 
   np->state = RUNNABLE;
+  enqueue(np);
 
   release(&ptable.lock);
 
@@ -338,11 +380,10 @@ scheduler(void)
     // Enable interrupts on this processor.
     sti();
 
-    // Loop over process table looking for process to run.
     acquire(&ptable.lock);
-    for(p = ptable.proc; p < &ptable.proc[NPROC]; p++){
-      if(p->state != RUNNABLE)
-        continue;
+    if(ptable.nready > 0){
+      p = ptable.ready[0];
+      remove_ready(p);
 
       // Switch to chosen process.  It is the process's job
       // to release ptable.lock and then reacquire it
@@ -395,6 +436,7 @@ yield(void)
 {
   acquire(&ptable.lock);  //DOC: yieldlock
   myproc()->state = RUNNABLE;
+  enqueue(myproc());
   sched();
   release(&ptable.lock);
 }
@@ -468,8 +510,10 @@ wakeup1(void *chan)
   struct proc *p;
 
   for(p = ptable.proc; p < &ptable.proc[NPROC]; p++)
-    if(p->state == SLEEPING && p->chan == chan)
+    if(p->state == SLEEPING && p->chan == chan){
       p->state = RUNNABLE;
+      enqueue(p);
+    }
 }
 
 // Wake up all processes sleeping on chan.
@@ -494,8 +538,10 @@ kill(int pid)
     if(p->pid == pid){
       p->killed = 1;
       // Wake process from sleep if necessary.
-      if(p->state == SLEEPING)
+      if(p->state == SLEEPING){
         p->state = RUNNABLE;
+        enqueue(p);
+      }
       release(&ptable.lock);
       return 0;
     }
@@ -551,7 +597,11 @@ setnice(int pid, int nice)
   acquire(&ptable.lock);
   for( p = ptable.proc; p < &ptable.proc[NPROC]; p++){
     if(p->pid==pid){
+      if(p->state == RUNNABLE)
+        remove_ready(p);
       p->priority = nice;
+      if(p->state == RUNNABLE)
+        enqueue(p);
       release(&ptable.lock);
       return 0;
     }
