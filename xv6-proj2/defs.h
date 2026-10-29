@@ -78,6 +78,7 @@ int             lapicid(void);
 extern volatile uint*    lapic;
 void            lapiceoi(void);
 void            lapicinit(void);
+void            lapicresched(uchar);
 void            lapicstartap(uchar, uint);
 void            microdelay(int);
 
@@ -119,7 +120,7 @@ void            sleep(void*, struct spinlock*);
 void            userinit(void);
 int             wait(void);
 void            wakeup(void*);
-void            yield(void);
+void            yield_if_needed(void);
 int             setnice(int,int);
 
 // swtch.S

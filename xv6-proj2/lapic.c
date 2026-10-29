@@ -113,6 +113,15 @@ lapiceoi(void)
     lapicw(EOI, 0);
 }
 
+void
+lapicresched(uchar apicid)
+{
+  while(lapic[ICRLO] & DELIVS)
+    ;
+  lapicw(ICRHI, (uint)apicid << 24);
+  lapicw(ICRLO, FIXED | ASSERT | T_RESCHED);
+}
+
 // Spin for a given number of microseconds.
 // On real hardware would want to tune this dynamically.
 void

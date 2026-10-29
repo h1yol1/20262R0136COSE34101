@@ -30,19 +30,28 @@ higher_priority(struct proc *a, struct proc *b)
 }
 
 static void
+request_preemption(void)
+{
+  struct cpu *c;
+
+  if(ptable.nready == 0)
+    return;
+  for(c = cpus; c < &cpus[ncpu]; c++)
+    if(c->proc && c->proc->state == RUNNING &&
+       higher_priority(ptable.ready[0], c->proc))
+      lapicresched(c->apicid);
+}
+
+static void
 enqueue(struct proc *p)
 {
   int i;
 
-  if(!holding(&ptable.lock) || p->state != RUNNABLE || ptable.nready >= NPROC)
-    panic("enqueue");
-  for(i = 0; i < ptable.nready; i++)
-    if(ptable.ready[i] == p)
-      panic("duplicate ready process");
   for(i = ptable.nready; i > 0 && higher_priority(p, ptable.ready[i-1]); i--)
     ptable.ready[i] = ptable.ready[i-1];
   ptable.ready[i] = p;
   ptable.nready++;
+  request_preemption();
 }
 
 static void
@@ -50,15 +59,14 @@ remove_ready(struct proc *p)
 {
   int i;
 
-  if(!holding(&ptable.lock))
-    panic("remove_ready lock");
-  for(i = 0; i < ptable.nready && ptable.ready[i] != p; i++)
-    ;
-  if(i == ptable.nready)
-    panic("process not ready");
-  for(; i + 1 < ptable.nready; i++)
-    ptable.ready[i] = ptable.ready[i+1];
-  ptable.ready[--ptable.nready] = 0;
+  for(i = 0; i < ptable.nready; i++){
+    if(ptable.ready[i] == p){
+      for(; i + 1 < ptable.nready; i++)
+        ptable.ready[i] = ptable.ready[i+1];
+      ptable.nready--;
+      return;
+    }
+  }
 }
 
 void
@@ -430,14 +438,19 @@ sched(void)
   mycpu()->intena = intena;
 }
 
-// Give up the CPU for one scheduling round.
 void
-yield(void)
+yield_if_needed(void)
 {
+  struct proc *p;
+
   acquire(&ptable.lock);  //DOC: yieldlock
-  myproc()->state = RUNNABLE;
-  enqueue(myproc());
-  sched();
+  p = myproc();
+  if(p && ptable.nready > 0 &&
+     higher_priority(ptable.ready[0], p)){
+    p->state = RUNNABLE;
+    enqueue(p);
+    sched();
+  }
   release(&ptable.lock);
 }
 
@@ -602,6 +615,8 @@ setnice(int pid, int nice)
       p->priority = nice;
       if(p->state == RUNNABLE)
         enqueue(p);
+      else if(p->state == RUNNING)
+        request_preemption();
       release(&ptable.lock);
       return 0;
     }
