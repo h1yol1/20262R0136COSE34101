@@ -28,6 +28,14 @@ struct {
   uint refcount[PHYSTOP >> PGSHIFT];
 } pmem;
 
+static uint*
+pageref(uint pa)
+{
+  if(pa % PGSIZE || pa >= PHYSTOP)
+    panic("pageref");
+  return &pmem.refcount[pa >> PGSHIFT];
+}
+
 // Initialization happens in two phases.
 // 1. main() calls kinit1() while still using entrypgdir to place just
 // the pages mapped by entrypgdir on free list.
@@ -46,8 +54,6 @@ kinit2(void *vstart, void *vend)
 {
   freerange(vstart, vend);
   kmem.use_lock = 1;
-  memset(&pmem.refcount, 0, sizeof(uint) * (PHYSTOP >> PGSHIFT));
-  pmem.num_free_pages = 0;
 }
 
 void
@@ -55,11 +61,14 @@ freerange(void *vstart, void *vend)
 {
   char *p;
   p = (char*)PGROUNDUP((uint)vstart);
-  for(; p + PGSIZE <= (char*)vend; p += PGSIZE)
+  for(; p + PGSIZE <= (char*)vend; p += PGSIZE){
+    // Bootstrap each page with one reference for kfree to release.
+    *pageref(V2P(p)) = 1;
     kfree(p);
+  }
 }
 //PAGEBREAK: 21
-// Free the page of physical memory pointed at by v,
+// Release one reference to the page of physical memory pointed at by v,
 // which normally should have been returned by a
 // call to kalloc().  (The exception is when
 // initializing the allocator; see kinit above.)
@@ -67,20 +76,24 @@ void
 kfree(char *v)
 {
   struct run *r;
+  uint *refs;
 
   if((uint)v % PGSIZE || v < end || V2P(v) >= PHYSTOP)
     panic("kfree");
 
-  // Fill with junk to catch dangling refs.
-  memset(v, 1, PGSIZE);
-
   if(kmem.use_lock)
     acquire(&kmem.lock);
-  r = (struct run*)v;
-  r->next = kmem.freelist;
-  kmem.freelist = r;
-
-  pmem.num_free_pages++;
+  refs = pageref(V2P(v));
+  if(*refs == 0)
+    panic("kfree: no reference");
+  if(--*refs == 0){
+    // Fill with junk only after every mapping has released the page.
+    memset(v, 1, PGSIZE);
+    r = (struct run*)v;
+    r->next = kmem.freelist;
+    kmem.freelist = r;
+    pmem.num_free_pages++;
+  }
 
   if(kmem.use_lock)
     release(&kmem.lock);
@@ -97,10 +110,11 @@ kalloc(void)
   if(kmem.use_lock)
     acquire(&kmem.lock);
   r = kmem.freelist;
-  if(r)
+  if(r){
     kmem.freelist = r->next;
-
-  pmem.num_free_pages--;
+    *pageref(V2P(r)) = 1;
+    pmem.num_free_pages--;
+  }
 
   if(kmem.use_lock)
     release(&kmem.lock);
@@ -110,23 +124,46 @@ kalloc(void)
 int
 freemem(void)
 {
-  return pmem.num_free_pages;
+  int count;
+
+  if(kmem.use_lock)
+    acquire(&kmem.lock);
+  count = pmem.num_free_pages;
+  if(kmem.use_lock)
+    release(&kmem.lock);
+  return count;
 }
 
 uint
 get_refcount(uint pa)
 {
-  return 0;
+  uint count;
+
+  if(kmem.use_lock)
+    acquire(&kmem.lock);
+  count = *pageref(pa);
+  if(kmem.use_lock)
+    release(&kmem.lock);
+  return count;
 }
 
 void
 inc_refcount(uint pa)
 {
-  return;
+  uint *refs;
+
+  if(kmem.use_lock)
+    acquire(&kmem.lock);
+  refs = pageref(pa);
+  if(*refs == 0)
+    panic("inc_refcount: free page");
+  ++*refs;
+  if(kmem.use_lock)
+    release(&kmem.lock);
 }
 
-void  
+void
 dec_refcount(uint pa)
 {
-  return;
+  kfree(P2V(pa));
 }
