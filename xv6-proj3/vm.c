@@ -358,7 +358,7 @@ uva2ka(pde_t *pgdir, char *uva)
   pte_t *pte;
 
   pte = walkpgdir(pgdir, uva, 0);
-  if((*pte & PTE_P) == 0)
+  if(pte == 0 || (*pte & PTE_P) == 0)
     return 0;
   if((*pte & PTE_U) == 0)
     return 0;
@@ -390,21 +390,25 @@ cowwrite(pde_t *pgdir, pte_t *pte)
   return 0;
 }
 
-// Copy len bytes from p to user address va in page table pgdir.
-// Most useful when pgdir is not the current page table.
-// uva2ka ensures this only works for PTE_U pages.
+// Copy len bytes from p to writable user pages in pgdir.
 int
 copyout(pde_t *pgdir, uint va, void *p, uint len)
 {
   char *buf, *pa0;
+  pte_t *pte;
   uint n, va0;
 
   buf = (char*)p;
   while(len > 0){
     va0 = (uint)PGROUNDDOWN(va);
-    pa0 = uva2ka(pgdir, (char*)va0);
-    if(pa0 == 0)
+    pte = walkpgdir(pgdir, (char*)va0, 0);
+    if(pte == 0 || (*pte & (PTE_P|PTE_U)) != (PTE_P|PTE_U))
       return -1;
+    if((*pte & PTE_W) == 0){
+      if((*pte & PTE_COW) == 0 || cowwrite(pgdir, pte) < 0)
+        return -1;
+    }
+    pa0 = P2V(PTE_ADDR(*pte));
     n = PGSIZE - (va - va0);
     if(n > len)
       n = len;
