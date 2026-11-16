@@ -22,6 +22,12 @@
 #define T_MCHK          18      // machine check
 #define T_SIMDERR       19      // SIMD floating point error
 
+// Page fault error-code bits.
+#define FEC_PRESENT     0x01
+#define FEC_WRITE       0x02
+#define FEC_USER        0x04
+#define FEC_RESERVED    0x08
+
 // These are arbitrarily chosen, but with care not to overlap
 // processor defined exceptions or interrupt vectors.
 #define T_SYSCALL       64      // system call

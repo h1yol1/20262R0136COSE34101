@@ -6,6 +6,7 @@
 #include "mmu.h"
 #include "proc.h"
 #include "elf.h"
+#include "traps.h"
 
 extern char data[];  // defined by kernel.ld
 pde_t *kpgdir;  // for use in scheduler()
@@ -364,6 +365,31 @@ uva2ka(pde_t *pgdir, char *uva)
   return (char*)P2V(PTE_ADDR(*pte));
 }
 
+// Make a copy-on-write mapping writable, keeping the old frame until
+// this mapping has been changed and any local TLB entry invalidated.
+static int
+cowwrite(pde_t *pgdir, pte_t *pte)
+{
+  uint oldpa, pa, flags;
+  char *mem;
+
+  oldpa = PTE_ADDR(*pte);
+  pa = oldpa;
+  if(get_refcount(oldpa) > 1){
+    if((mem = kalloc()) == 0)
+      return -1;
+    memmove(mem, P2V(oldpa), PGSIZE);
+    pa = V2P(mem);
+  }
+  flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;
+  *pte = pa | flags;
+  if(rcr3() == V2P(pgdir))
+    lcr3(V2P(pgdir));
+  if(pa != oldpa)
+    dec_refcount(oldpa);
+  return 0;
+}
+
 // Copy len bytes from p to user address va in page table pgdir.
 // Most useful when pgdir is not the current page table.
 // uva2ka ensures this only works for PTE_U pages.
@@ -390,16 +416,24 @@ copyout(pde_t *pgdir, uint va, void *p, uint len)
   return 0;
 }
 
-void
-page_fault(void)
+int
+page_fault(uint err)
 {
-  uint va = rcr2();
-  if(va < 0) {
-    panic("Invalid access");
-    return;
-  }
-  
-  return;
+  uint va = PGROUNDDOWN(rcr2());
+  struct proc *proc = myproc();
+  pte_t *pte;
+
+  if(proc == 0 || va >= proc->sz ||
+     (err & (FEC_PRESENT|FEC_WRITE|FEC_RESERVED)) != (FEC_PRESENT|FEC_WRITE))
+    return -1;
+
+  pte = walkpgdir(proc->pgdir, (char*)va, 0);
+  if(pte == 0 || (*pte & (PTE_P|PTE_W|PTE_COW)) != (PTE_P|PTE_COW))
+    return -1;
+  if((err & FEC_USER) && (*pte & PTE_U) == 0)
+    return -1;
+
+  return cowwrite(proc->pgdir, pte);
 }
 
 //PAGEBREAK!

@@ -141,7 +141,15 @@ rcr2(void)
 static inline void
 lcr3(uint val)
 {
-  asm volatile("movl %0,%%cr3" : : "r" (val));
+  asm volatile("movl %0,%%cr3" : : "r" (val) : "memory");
+}
+
+static inline uint
+rcr3(void)
+{
+  uint val;
+  asm volatile("movl %%cr3,%0" : "=r" (val));
+  return val;
 }
 
 //PAGEBREAK: 36
