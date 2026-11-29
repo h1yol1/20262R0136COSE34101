@@ -416,6 +416,22 @@ bmap(struct inode *ip, uint bn)
   panic("bmap: out of range");
 }
 
+// Release the data blocks named by an indirect block, then the block itself.
+static void
+freeindirect(uint dev, uint block)
+{
+  struct buf *bp = bread(dev, block);
+  uint *entries = (uint*)bp->data;
+  int i;
+
+  for(i = 0; i < NINDIRECT; i++){
+    if(entries[i])
+      bfree(dev, entries[i]);
+  }
+  brelse(bp);
+  bfree(dev, block);
+}
+
 // Truncate inode (discard contents).
 // Only called when the inode has no links
 // to it (no directory entries referring to it)
@@ -424,9 +440,7 @@ bmap(struct inode *ip, uint bn)
 static void
 itrunc(struct inode *ip)
 {
-  int i, j;
-  struct buf *bp;
-  uint *a;
+  int i;
 
   for(i = 0; i < NDIRECT; i++){
     if(ip->addrs[i]){
@@ -436,14 +450,7 @@ itrunc(struct inode *ip)
   }
 
   if(ip->addrs[NDIRECT]){
-    bp = bread(ip->dev, ip->addrs[NDIRECT]);
-    a = (uint*)bp->data;
-    for(j = 0; j < NINDIRECT; j++){
-      if(a[j])
-        bfree(ip->dev, a[j]);
-    }
-    brelse(bp);
-    bfree(ip->dev, ip->addrs[NDIRECT]);
+    freeindirect(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
   }
 
