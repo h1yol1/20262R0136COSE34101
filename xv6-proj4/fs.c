@@ -365,7 +365,8 @@ iunlockput(struct inode *ip)
 // The content (data) associated with each inode is stored
 // in blocks on the disk. The first NDIRECT block numbers
 // are listed in ip->addrs[].  The next NINDIRECT blocks are
-// listed in block ip->addrs[NDIRECT].
+// listed in block ip->addrs[NDIRECT]. The final inode slot
+// points to a table of indirect blocks.
 
 // Look up an entry in an indirect block, allocating it on first use.
 static uint
@@ -402,6 +403,14 @@ bmap(struct inode *ip, uint bn)
     if((addr = ip->addrs[NDIRECT]) == 0)
       ip->addrs[NDIRECT] = addr = balloc(ip->dev);
     return indirectaddr(ip->dev, addr, bn);
+  }
+
+  bn -= NINDIRECT;
+  if(bn < NDOUBLEINDIRECT){
+    if((addr = ip->addrs[NDIRECT+1]) == 0)
+      ip->addrs[NDIRECT+1] = addr = balloc(ip->dev);
+    addr = indirectaddr(ip->dev, addr, bn / NINDIRECT);
+    return indirectaddr(ip->dev, addr, bn % NINDIRECT);
   }
 
   panic("bmap: out of range");
